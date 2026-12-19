@@ -2,7 +2,7 @@
 #include "shell.h"
 
 int main(void) {
-    /* Mini-shell ana dongusunu baslat */
+    /* Tum kabuk mantigi run_shell() icinde yonetilir */
     run_shell();
     return 0;
 }

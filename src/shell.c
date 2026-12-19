@@ -9,8 +9,12 @@
 #include "dir_manager.h"
 #include "file_ops.h"
 
-/* Karakter dizisinden yeni bir token kopyalayip tokens[] dizisine ekler */
-static int add_token(char **tokens, int *count, int max_tokens, const char *str) {
+/*
+ * Yardimci fonksiyon: Bir token stringini heap'e kopyalayip tokens[] dizisine ekler
+ * ve tirnak icinden gelip gelmedigini is_quoted[] dizisine kaydeder.
+ */
+static int add_token(char **tokens, int *is_quoted, int *count, int max_tokens,
+                     const char *str, int quoted) {
     if (*count >= max_tokens - 1) {
         fprintf(stderr, "Error: too many arguments\n");
         free_tokens(tokens, *count);
@@ -22,41 +26,44 @@ static int add_token(char **tokens, int *count, int max_tokens, const char *str)
         free_tokens(tokens, *count);
         return -1;
     }
+    is_quoted[*count] = quoted;
     (*count)++;
     return 0;
 }
 
 /*
  * tokenize_line:
- * Bosluklara gore kelimeleri ayirir.
- * Tek ('...') ve cift ("...") tirnak icindeki bosluk ve operatorleri korur.
- * Tirnak disindaki bitisik yonlendirme operatorlerini (>, >>, <, 2>, 2>&1, N>)
- * ayri birer token olarak boler (orn: echo hi>out.txt -> echo, hi, >, out.txt).
+ * Bosluklara gore satiri kelimelere ayirir.
+ * Tek ('...') ve cift ("...") tirnak icindeki bosluklari ve operatorleri korur.
+ * Tirnak disindaki bitisik yonlendirme operatorlerini (orn: echo hi>out.txt)
+ * ayri birer token olarak boler.
  */
-int tokenize_line(const char *line, char **tokens, int max_tokens) {
+int tokenize_line(const char *line, char **tokens, int *is_quoted, int max_tokens) {
     int count = 0;
     const char *p = line;
 
     while (*p != '\0') {
+        /* Bastaki bosluklari (space, tab, newline) atla */
         while (*p != '\0' && isspace((unsigned char)*p)) {
             p++;
         }
         if (*p == '\0') break;
 
-        /* Tirnak disinda bitisik yonlendirme operatoru kontrolu */
-        if (strncmp(p, "2>&1", 4) == 0 && (p[4] == '\0' || isspace((unsigned char)p[4]) || p[4] == '>' || p[4] == '<')) {
-            if (add_token(tokens, &count, max_tokens, "2>&1") < 0) return -1;
+        /* Tirnak disinda dogrudan karsilasilan yonlendirme operatorleri */
+        if (strncmp(p, "2>&1", 4) == 0 &&
+            (p[4] == '\0' || isspace((unsigned char)p[4]) || p[4] == '>' || p[4] == '<')) {
+            if (add_token(tokens, is_quoted, &count, max_tokens, "2>&1", 0) < 0) return -1;
             p += 4;
             continue;
         }
         if (strncmp(p, ">>", 2) == 0) {
-            if (add_token(tokens, &count, max_tokens, ">>") < 0) return -1;
+            if (add_token(tokens, is_quoted, &count, max_tokens, ">>", 0) < 0) return -1;
             p += 2;
             continue;
         }
         if (*p == '>' || *p == '<') {
             char op[2] = { *p, '\0' };
-            if (add_token(tokens, &count, max_tokens, op) < 0) return -1;
+            if (add_token(tokens, is_quoted, &count, max_tokens, op, 0) < 0) return -1;
             p++;
             continue;
         }
@@ -65,12 +72,12 @@ int tokenize_line(const char *line, char **tokens, int max_tokens) {
         int len = 0;
         int quoted = 0;
 
-        /* Normal kelime veya tirnakli ifade okuma */
+        /* Normal kelime veya tirnakli argumani oku */
         while (*p != '\0' && !isspace((unsigned char)*p)) {
-            /* Tirnak disindayken yonlendirme operatorune rastlarsak kelimeyi bitir */
+            /* Tirnak disindayken '>' veya '<' gorursek bitisik operatoru ayir */
             if (*p == '>' || *p == '<') {
-                /* Eger buffer tamamen rakamlardan olusuyorsa (orn: 2> veya 3>), fd ile '>' ayirma */
                 if (!quoted && len > 0) {
+                    /* Oncesindeki karakterlerin tamami rakamsa N> veya N>&M kalibidir */
                     int all_digits = 1;
                     for (int k = 0; k < len; k++) {
                         if (!isdigit((unsigned char)buf[k])) {
@@ -79,11 +86,11 @@ int tokenize_line(const char *line, char **tokens, int max_tokens) {
                         }
                     }
                     if (all_digits && *p == '>') {
-                        /* 2>&1 ozel durumu */
-                        if (strncmp(buf, "2", 1) == 0 && len == 1 && strncmp(p, ">&1", 3) == 0) {
-                            strcpy(buf, "2>&1");
-                            len = 4;
-                            p += 3;
+                        /* 2>&1 veya desteklenmeyen N>>/N>&M kalibini tek token olarak al */
+                        if (strncmp(p, ">&", 2) == 0 || strncmp(p, ">>", 2) == 0) {
+                            while (*p != '\0' && !isspace((unsigned char)*p) && len < MAX_LINE - 1) {
+                                buf[len++] = *p++;
+                            }
                             break;
                         }
                         buf[len++] = *p++;
@@ -93,21 +100,24 @@ int tokenize_line(const char *line, char **tokens, int max_tokens) {
                 break;
             }
 
+            /* Tek veya cift tirnak baslangici */
             if (*p == '\'' || *p == '"') {
                 quoted = 1;
                 char quote = *p++;
+                /* Kapanis tirnagini bulana kadar bosluk dahil her seyi buf'a al */
                 while (*p != '\0' && *p != quote) {
                     if (len < MAX_LINE - 1) {
                         buf[len++] = *p;
                     }
                     p++;
                 }
+                /* Kapanmamis tirnak varsa sozdizimi hatasi dondur */
                 if (*p != quote) {
                     fprintf(stderr, "Syntax error: unclosed quote\n");
                     free_tokens(tokens, count);
                     return -1;
                 }
-                p++;
+                p++; /* Kapanis tirnagini atla */
             } else {
                 if (len < MAX_LINE - 1) {
                     buf[len++] = *p;
@@ -117,14 +127,14 @@ int tokenize_line(const char *line, char **tokens, int max_tokens) {
         }
 
         buf[len] = '\0';
-        if (add_token(tokens, &count, max_tokens, buf) < 0) return -1;
+        if (add_token(tokens, is_quoted, &count, max_tokens, buf, quoted) < 0) return -1;
     }
 
     tokens[count] = NULL;
     return count;
 }
 
-/* Dinamik olarak ayrilan tum token'lari temizler */
+/* Dinamik olarak ayrilan tum token bellegini serbest birakir */
 void free_tokens(char **tokens, int count) {
     int i;
     for (i = 0; i < count; i++) {
@@ -133,7 +143,7 @@ void free_tokens(char **tokens, int count) {
     }
 }
 
-/* Verilen komutun kabuk icinde tanimli (built-in) bir komut olup olmadigini kontrol eder */
+/* Verilen komutun kabuk ici (built-in) bir komut olup olmadigini kontrol eder */
 static int is_builtin(const char *cmd) {
     if (strcmp(cmd, "exit") == 0) return 1;
     if (strcmp(cmd, "myls") == 0) return 1;
@@ -148,7 +158,7 @@ static int is_builtin(const char *cmd) {
     return 0;
 }
 
-/* Built-in komutlari ilgili modul fonksiyonuna yonlendirir */
+/* Built-in komutu ilgili modulun C fonksiyonuna yonlendirir */
 static int run_builtin(int argc, char **argv) {
     if (strcmp(argv[0], "myls") == 0) return cmd_myls(argc, argv);
     if (strcmp(argv[0], "mydu") == 0) return cmd_mydu(argc, argv);
@@ -163,10 +173,10 @@ static int run_builtin(int argc, char **argv) {
 }
 
 /*
- * myumask_with_redirections:
- * myumask komutu ana kabugun (parent) dosya olusturma maskesini degistirdigi icin
- * parent surecte calismalidir. Yonlendirme varsa orijinal fd'ler dup() ile yedeklenir,
- * yonlendirme uygulanir, komut calisir ve ardindan orijinal fd'ler dup2() ile geri yuklenir.
+ * run_myumask_in_parent:
+ * POSIX umask() surece ozeldir; child icinde degistirilirse parent kabugu etkilemez.
+ * Bu nedenle myumask her zaman parent'ta calisir. Eger yonlendirme varsa orijinal
+ * 0, 1, 2 descriptor'lari dup() ile yedeklenir, islem bitince dup2() ile geri yuklenir.
  */
 static void run_myumask_in_parent(int argc, char **argv, const Redirection *redirs, int redir_count) {
     int saved_stdin = -1, saved_stdout = -1, saved_stderr = -1;
@@ -185,6 +195,7 @@ static void run_myumask_in_parent(int argc, char **argv, const Redirection *redi
     }
 
     run_builtin(argc, argv);
+    /* Yonlendirilmis dosyaya tamponda veri kalmamasi icin buffer'lari bosalt */
     fflush(stdout);
     fflush(stderr);
 
@@ -197,13 +208,13 @@ static void run_myumask_in_parent(int argc, char **argv, const Redirection *redi
 
 /*
  * execute_command:
- * 1. Yonlendirmeleri ayristirir (parse_redirections)
- * 2. exit ve parent built-in (myumask veya yonlendirmesiz built-in) kontrolu yapar
- * 3. Harici komut veya yonlendirmeli built-in icin fork() olusturur
- * 4. Child icinde apply_redirections() -> run_builtin() veya execvp() calistirir
- * 5. Parent icinde waitpid() ile child'i bekler ve bellegi temizler
+ * 1. parse_redirections ile arguman ve yonlendirmeleri ayirir.
+ * 2. exit, myumask ve yonlendirmesiz built-in'leri parent'ta calistirir.
+ * 3. Harici komutlar veya yonlendirmeli built-in'ler icin fork() ile child acar.
+ * 4. Child icinde apply_redirections() sonrasi run_builtin() veya execvp() calistirir.
+ * 5. Parent, waitpid() ile child'in bitmesini bekler ve bellegi temizler.
  */
-int execute_command(char **tokens, int token_count) {
+int execute_command(char **tokens, const int *is_quoted, int token_count) {
     char *cmd_argv[MAX_ARGS];
     int cmd_argc = 0;
     Redirection redirs[MAX_REDIRS];
@@ -213,7 +224,7 @@ int execute_command(char **tokens, int token_count) {
         return 0;
     }
 
-    if (parse_redirections(tokens, token_count, cmd_argv, &cmd_argc,
+    if (parse_redirections(tokens, is_quoted, token_count, cmd_argv, &cmd_argc,
                            redirs, &redir_count) < 0) {
         return 0;
     }
@@ -224,19 +235,20 @@ int execute_command(char **tokens, int token_count) {
         return 0;
     }
 
+    /* exit komutu dogrudan ana donguyu sonlandirmak icin 1 dondurur */
     if (strcmp(cmd_argv[0], "exit") == 0) {
         free_redirections(redirs, redir_count);
         return 1;
     }
 
-    /* myumask kabugun kendi maskesini degistirdigi icin her zaman parent'ta calisir */
+    /* myumask kabugun maskesini degistirdigi icin her zaman parent'ta calisir */
     if (strcmp(cmd_argv[0], "myumask") == 0) {
         run_myumask_in_parent(cmd_argc, cmd_argv, redirs, redir_count);
         free_redirections(redirs, redir_count);
         return 0;
     }
 
-    /* Yonlendirmesiz diger built-in komutlar gereksiz fork() maliyeti olmadan parent'ta calisir */
+    /* Yonlendirmesi olmayan built-in'ler gereksiz fork() acmadan parent'ta calisir */
     if (is_builtin(cmd_argv[0]) && redir_count == 0) {
         run_builtin(cmd_argc, cmd_argv);
         free_redirections(redirs, redir_count);
@@ -251,9 +263,9 @@ int execute_command(char **tokens, int token_count) {
     }
 
     if (pid == 0) {
-        /* Child surec: once yonlendirmeleri soldan saga uygula */
+        /* Child surec: execvp() oncesinde yonlendirmeleri uygula */
         if (apply_redirections(redirs, redir_count) < 0) {
-            _exit(1);
+            _exit(1); /* Parent tamponlarini bozmamak icin _exit kullanilir */
         }
         if (is_builtin(cmd_argv[0])) {
             int ret = run_builtin(cmd_argc, cmd_argv);
@@ -261,12 +273,13 @@ int execute_command(char **tokens, int token_count) {
             fflush(stderr);
             _exit(ret == 0 ? 0 : 1);
         }
-        /* Harici komutu calistir; basarisiz olursa 127 koduyla cik */
+        /* PATH uzerinden harici komutu yukle ve calistir */
         execvp(cmd_argv[0], cmd_argv);
+        /* execvp sadece hata durumunda geri doner */
         perror(cmd_argv[0]);
-        _exit(127);
+        _exit(127); /* Standart "command not found" cikis kodu */
     } else {
-        /* Parent surec: child surecin tamamlanmasini bekle */
+        /* Parent surec: zombi surec olusmamasi icin child'i bekle */
         int status;
         if (waitpid(pid, &status, 0) < 0) {
             perror("waitpid");
@@ -279,13 +292,13 @@ int execute_command(char **tokens, int token_count) {
 
 /*
  * run_shell:
- * Etkilesimli modda prompt basar, fgets ile satir okur (4095+ karakterlik
- * satirlarin bolunup yanlis komut olarak calismasini onler), tokenize eder
- * ve execute_command() ile calistirir.
+ * isatty() ile girisin terminalden mi yoksa dosyadan/pipe'tan mi geldigini kontrol eder.
+ * Terminal ise "minishell> " promptu basar, satiri okur, tokenize edip calistirir.
  */
 void run_shell(void) {
     char line[MAX_LINE];
     char *tokens[MAX_ARGS];
+    int is_quoted[MAX_ARGS];
     int interactive = isatty(STDIN_FILENO);
 
     while (1) {
@@ -294,6 +307,7 @@ void run_shell(void) {
             fflush(stdout);
         }
 
+        /* EOF (Ctrl+D) gelirse donguden cik */
         if (fgets(line, sizeof(line), stdin) == NULL) {
             if (interactive) {
                 printf("\n");
@@ -301,23 +315,23 @@ void run_shell(void) {
             break;
         }
 
-        /* Satir tamponu doldurduysa (\n yoksa ve EOF degilse) geri kalanini atla ve uyar */
+        /* Satir tamponu astiysa (\n yoksa) geri kalanini temizle ve hata ver */
         size_t len = strlen(line);
         if (len > 0 && line[len - 1] != '\n' && !feof(stdin)) {
             int ch;
             while ((ch = fgetc(stdin)) != '\n' && ch != EOF) {
-                /* uzun satirin kalanini temizle */
+                /* uzun satirin kalan karakterlerini at */
             }
             fprintf(stderr, "Error: command line exceeds maximum length (%d)\n", MAX_LINE - 1);
             continue;
         }
 
-        int token_count = tokenize_line(line, tokens, MAX_ARGS);
+        int token_count = tokenize_line(line, tokens, is_quoted, MAX_ARGS);
         if (token_count <= 0) {
             continue;
         }
 
-        int should_exit = execute_command(tokens, token_count);
+        int should_exit = execute_command(tokens, is_quoted, token_count);
         free_tokens(tokens, token_count);
         if (should_exit) {
             break;
