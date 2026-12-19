@@ -6,6 +6,7 @@
 #include <sys/types.h>
 #include "dir_manager.h"
 
+/* Hard link ve dizin dongulerini yakalamak icin (st_dev, st_ino) cifti */
 typedef struct {
     dev_t dev;
     ino_t ino;
@@ -17,6 +18,7 @@ typedef struct {
     size_t capacity;
 } InodeSet;
 
+/* Dosya ve alt dizin yollarini tutan dinamik liste */
 typedef struct {
     char **paths;
     size_t count;
@@ -80,6 +82,7 @@ static int add_path(PathList *list, const char *path) {
         list->paths = tmp;
         list->capacity = new_cap;
     }
+    /* readdir() icerigi sonraki cagrida degisebilecegi icin strdup() ile kopyaliyoruz */
     list->paths[list->count] = strdup(path);
     if (list->paths[list->count] == NULL) {
         perror("strdup");
@@ -106,6 +109,10 @@ static int cmp_strings(const void *a, const void *b) {
     return strcmp(sa, sb);
 }
 
+/*
+ * myls -F [directory] komutu:
+ * Dizin girislerini alfabetik siralar ve dosya turune gore /, @ veya * ekler.
+ */
 int cmd_myls(int argc, char **argv) {
     const char *dir_path = ".";
     int show_classify = 0;
@@ -156,6 +163,7 @@ int cmd_myls(int argc, char **argv) {
         snprintf(s, full_len, "%s/%s", dir_path, name);
 
         struct stat buf;
+        /* Sembolik linkin kendisini tanimak icin stat() yerine lstat() kullaniyoruz */
         int exists = lstat(s, &buf);
         if (exists < 0) {
             perror(s);
@@ -186,6 +194,11 @@ int cmd_myls(int argc, char **argv) {
     return 0;
 }
 
+/*
+ * Ders notlarindaki prsize8.c yaklasimi:
+ * Alt dizin yollarini listeye alip once closedir(d) ile akisi kapatir,
+ * ardindan alt dizinlere inerek acik DIR* sayisini sinirli tutar.
+ */
 static long long get_size(const char *fn, InodeSet *reg_inodes,
                           InodeSet *dir_inodes, int track_hardlinks,
                           int *err_count) {
@@ -203,6 +216,7 @@ static long long get_size(const char *fn, InodeSet *reg_inodes,
     struct dirent *de;
 
     for (de = readdir(d); de != NULL; de = readdir(d)) {
+        /* Sonsuz donguyu onlemek icin . ve .. girislerini atla */
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
             continue;
         }
@@ -226,6 +240,7 @@ static long long get_size(const char *fn, InodeSet *reg_inodes,
         }
 
         if (S_ISREG(buf.st_mode)) {
+            /* Hard link takibi aciksa ayni (st_dev, st_ino) sadece bir kez sayilir */
             if (!track_hardlinks) {
                 total_size += (long long)buf.st_size;
             } else if (!seen_inode(reg_inodes, buf.st_dev, buf.st_ino)) {
@@ -233,11 +248,13 @@ static long long get_size(const char *fn, InodeSet *reg_inodes,
                 add_inode(reg_inodes, buf.st_dev, buf.st_ino);
             }
         } else if (S_ISDIR(buf.st_mode)) {
+            /* Dizin dongulerini ve tekrarli erisimi onle */
             if (!seen_inode(dir_inodes, buf.st_dev, buf.st_ino)) {
                 add_inode(dir_inodes, buf.st_dev, buf.st_ino);
                 add_path(&directories, s);
             }
         }
+        /* Sembolik linkler (S_ISLNK) varsayilan olarak takip edilmez */
 
         free(s);
     }
@@ -254,6 +271,7 @@ static long long get_size(const char *fn, InodeSet *reg_inodes,
     return total_size;
 }
 
+/* mydu [-n] [directory]: Toplam mantiksal dosya boyutunu byte ve KiB/MiB olarak basar */
 int cmd_mydu(int argc, char **argv) {
     const char *dir_path = ".";
     int track_hardlinks = 1;

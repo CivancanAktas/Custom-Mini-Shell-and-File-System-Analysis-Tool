@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include "file_ops.h"
 
+/* Hard link olusturur: link(source, target) */
 int cmd_mylink(int argc, char **argv) {
     if (argc != 3) {
         fprintf(stderr, "Usage: mylink <source> <target>\n");
@@ -18,6 +19,7 @@ int cmd_mylink(int argc, char **argv) {
     return 0;
 }
 
+/* Sembolik (soft) link olusturur: symlink(target, link_name) */
 int cmd_mysymlink(int argc, char **argv) {
     if (argc != 3) {
         fprintf(stderr, "Usage: mysymlink <target> <link_name>\n");
@@ -30,6 +32,7 @@ int cmd_mysymlink(int argc, char **argv) {
     return 0;
 }
 
+/* Sembolik linkin hedef yolunu okur ve yazdirir */
 int cmd_myreadlink(int argc, char **argv) {
     char buf[4096];
     ssize_t len;
@@ -44,11 +47,13 @@ int cmd_myreadlink(int argc, char **argv) {
         perror("readlink");
         return -1;
     }
+    /* readlink() sonuna '\0' koymaz, kendimiz ekliyoruz */
     buf[len] = '\0';
     printf("%s\n", buf);
     return 0;
 }
 
+/* Octal izin bitlerini (orn. 0644) dosyaya uygular */
 int cmd_mychmod(int argc, char **argv) {
     char *endptr = NULL;
     long mode;
@@ -71,6 +76,7 @@ int cmd_mychmod(int argc, char **argv) {
     return 0;
 }
 
+/* Mevcut umask degerini gosterir veya yeni octal maske ayarlar */
 int cmd_myumask(int argc, char **argv) {
     if (argc == 1) {
         mode_t cur = umask(0);
@@ -96,6 +102,7 @@ int cmd_myumask(int argc, char **argv) {
     return 0;
 }
 
+/* Dizin girisini unlink() ile kaldirir */
 int cmd_myunlink(int argc, char **argv) {
     if (argc != 2) {
         fprintf(stderr, "Usage: myunlink <file>\n");
@@ -108,6 +115,7 @@ int cmd_myunlink(int argc, char **argv) {
     return 0;
 }
 
+/* Short write durumunda kalan byte'lari da yazan yardimci fonksiyon */
 static int write_all(int fd, const char *buf, size_t count) {
     size_t written = 0;
     while (written < count) {
@@ -121,6 +129,7 @@ static int write_all(int fd, const char *buf, size_t count) {
     return 0;
 }
 
+/* Yontem A: Tamponsuz, tek seferde 1 byte read()/write() sistem cagrilari */
 static int copy_syscall_1b(const char *src, const char *dst) {
     int in_fd = open(src, O_RDONLY);
     if (in_fd < 0) {
@@ -158,6 +167,7 @@ static int copy_syscall_1b(const char *src, const char *dst) {
     return 0;
 }
 
+/* Yontem B: Verilen bufsize degeri ile tamponlu read()/write() */
 static int copy_syscall_buf(const char *src, const char *dst, size_t bufsize) {
     int in_fd = open(src, O_RDONLY);
     if (in_fd < 0) {
@@ -205,6 +215,7 @@ static int copy_syscall_buf(const char *src, const char *dst, size_t bufsize) {
     return 0;
 }
 
+/* Yontem C: Karakter bazli standart C I/O (EOF ayrimi icin c degiskeni int turunde) */
 static int copy_stdio_char(const char *src, const char *dst) {
     FILE *in = fopen(src, "rb");
     if (in == NULL) {
@@ -228,6 +239,7 @@ static int copy_stdio_char(const char *src, const char *dst) {
         }
     }
 
+    /* fclose() oncesinde okuma/yazma hatasi ve flush kontrolu */
     if (ferror(in)) {
         perror("fgetc");
         fclose(in);
@@ -249,6 +261,7 @@ static int copy_stdio_char(const char *src, const char *dst) {
     return 0;
 }
 
+/* Yontem D: Tamponlu fread()/fwrite() standart C I/O */
 static int copy_stdio_buf(const char *src, const char *dst, size_t bufsize) {
     FILE *in = fopen(src, "rb");
     if (in == NULL) {
@@ -305,6 +318,10 @@ static int copy_stdio_buf(const char *src, const char *dst, size_t bufsize) {
     return 0;
 }
 
+/*
+ * 4 kopyalama yontemini ayri hedef dosyalara yazarak calistirir.
+ * Istege bagli 3. argumanla tek bir yontem de secilebilir (orn. B_8K).
+ */
 int cmd_mycat_bench(int argc, char **argv) {
     if (argc < 3 || argc > 4) {
         fprintf(stderr, "Usage: mycat_bench <source> <target_prefix> [method]\n");
